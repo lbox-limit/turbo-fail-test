@@ -5,6 +5,7 @@
   "description": "Practical repro for wait-on localhost vs 127.0.0.1 on GitHub Actions.",
   "type": "module",
   "scripts": {
+    "parent": "node parent.mjs",
     "server": "node server.mjs",
     "wait:localhost": "wait-on --verbose --timeout 5000 http-get://localhost:41230",
     "wait:127": "wait-on --verbose --timeout 5000 http-get://127.0.0.1:41230"

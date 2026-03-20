@@ -3,6 +3,12 @@ import Fastify from 'fastify';
 const host = process.env.BIND_HOST;
 const port = Number(process.env.PORT ?? 41230);
 const startupDelayMs = Number(process.env.STARTUP_DELAY_MS ?? 0);
+const randomStartupDelayMaxMs = Number(process.env.RANDOM_STARTUP_DELAY_MAX_MS ?? 0);
+const randomStartupDelayMs =
+  randomStartupDelayMaxMs > 0
+    ? Math.floor(Math.random() * (randomStartupDelayMaxMs + 1))
+    : 0;
+const effectiveStartupDelayMs = startupDelayMs + randomStartupDelayMs;
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -22,7 +28,17 @@ app.register(async function routes(instance) {
 });
 
 app.addHook('onReady', async () => {
-  app.log.info({ host: host ?? null, port, startupDelayMs }, 'fastify bootstrap complete');
+  app.log.info(
+    {
+      host: host ?? null,
+      port,
+      startupDelayMs,
+      randomStartupDelayMaxMs,
+      randomStartupDelayMs,
+      effectiveStartupDelayMs
+    },
+    'fastify bootstrap complete'
+  );
 });
 
 for (const signal of ['SIGINT', 'SIGTERM']) {
@@ -44,8 +60,8 @@ process.on('unhandledRejection', (reason) => {
   process.exit(1);
 });
 
-if (startupDelayMs > 0) {
-  await sleep(startupDelayMs);
+if (effectiveStartupDelayMs > 0) {
+  await sleep(effectiveStartupDelayMs);
 }
 
 const listenOptions = host ? { host, port } : { port };

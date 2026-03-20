@@ -8,9 +8,13 @@ on:
         required: false
         default: "5000"
       startup_delay_ms:
-        description: Optional server startup delay in milliseconds
+        description: Fixed server startup delay in milliseconds
         required: false
         default: "0"
+      random_startup_delay_max_ms:
+        description: Random startup delay upper bound in milliseconds
+        required: false
+        default: "1500"
 
 jobs:
   repro:
@@ -62,58 +66,15 @@ jobs:
         env:
           WAIT_TIMEOUT_MS: ${{ github.event.inputs.timeout_ms || '5000' }}
           STARTUP_DELAY_MS: ${{ github.event.inputs.startup_delay_ms || '0' }}
+          RANDOM_STARTUP_DELAY_MAX_MS: ${{ github.event.inputs.random_startup_delay_max_ms || '1500' }}
           BIND_HOST: ${{ matrix.scenario.bind_host }}
           WAIT_TARGET: ${{ matrix.scenario.wait_target }}
           ATTEMPT: ${{ matrix.attempt }}
           PORT: "41230"
         run: |
-          set -euo pipefail
-
+          rm -rf logs
           mkdir -p logs
-          pid_file="logs/server.pid"
-          server_log="logs/server.log"
-          wait_log="logs/wait-on.log"
-
-          cleanup() {
-            if [ -f "${pid_file}" ]; then
-              pid="$(cat "${pid_file}")"
-              if [ -n "${pid}" ] && kill -0 "${pid}" 2>/dev/null; then
-                kill "${pid}" 2>/dev/null || true
-                sleep 0.5
-                kill -9 "${pid}" 2>/dev/null || true
-              fi
-            fi
-          }
-
-          trap cleanup EXIT
-
-          {
-            echo "attempt=${ATTEMPT}"
-            echo "bind_host=${BIND_HOST:-<omitted>}"
-            echo "wait_target=${WAIT_TARGET}"
-            echo "mode=detached"
-          } > logs/summary.txt
-
-          if [ -n "${BIND_HOST}" ]; then
-            nohup env BIND_HOST="${BIND_HOST}" PORT="${PORT}" STARTUP_DELAY_MS="${STARTUP_DELAY_MS}" node server.mjs > "${server_log}" 2>&1 < /dev/null &
-          else
-            nohup env PORT="${PORT}" STARTUP_DELAY_MS="${STARTUP_DELAY_MS}" node server.mjs > "${server_log}" 2>&1 < /dev/null &
-          fi
-
-          echo $! > "${pid_file}"
-          sleep 0.2
-
-          set +e
-          npx wait-on --verbose --timeout "${WAIT_TIMEOUT_MS}" "${WAIT_TARGET}" 2>&1 | tee "${wait_log}"
-          status=${PIPESTATUS[0]}
-          set -e
-
-          echo "wait_on_status=${status}" >> logs/summary.txt
-          ss -ltnp "( sport = :${PORT} )" > logs/socket-state.txt 2>&1 || true
-
-          if [ "${status}" -ne 0 ]; then
-            exit 1
-          fi
+          node parent.mjs
 
       - name: Show collected logs
         if: always()

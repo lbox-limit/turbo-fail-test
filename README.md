@@ -7,15 +7,16 @@
 - `Fastify` 서버 부트스트랩
 - `localhost` vs `127.0.0.1` 비교
 - 각 시도를 별도 GitHub-hosted runner에서 실행
-- `detached(nohup)` 방식만 집중 검증
+- `parent -> detached child -> immediate wait-on` 경로 재현
 - `wait-on --verbose` 로그 수집
-- 실패 시 서버 로그, `/etc/hosts`, loopback 정보 출력
+- 실패 시 `tcp wait-on`, `curl`, `ss`, `ps`, 서버 로그 출력
 
 `caching-for-turbo`가 `localhost:41230`에 Fastify 기반 서버를 띄우고 `listen({ port })`처럼 `host`를 생략할 수 있다는 점을 반영해 서버는 `Fastify` + 기본 `host` 생략 방식으로 구성했습니다. 참고: [`rharkor/caching-for-turbo`](https://github.com/rharkor/caching-for-turbo), [Fastify Server docs](https://fastify.dev/docs/v5.4.x/Reference/Server/)
 
 ## 파일
 
 - `package.json`: `fastify`, `wait-on`
+- `parent.mjs`: detached child spawn 후 즉시 `wait-on` 수행
 - `server.mjs`: 매우 단순한 Fastify 서버
 - `.github/workflows/repro-wait-on.yml`: 반복 실험 워크플로우
 
@@ -24,6 +25,7 @@
 - `PORT`: 기본 `41230`
 - `BIND_HOST`: 기본 미설정
 - `STARTUP_DELAY_MS`: 기본 `0`
+- `RANDOM_STARTUP_DELAY_MAX_MS`: 기본 `0`
 - `/`에 200 JSON 응답
 
 서버 코드는 의도적으로 짧지만, Fastify의 기본 부트스트랩 흐름은 유지합니다.
@@ -33,6 +35,22 @@
 - `onReady` 훅 실행
 - `listen({ port })` 또는 `listen({ host, port })`
 - `fastify.addresses()` 로그 출력
+- 선택적으로 랜덤 시작 지연 추가
+
+## parent 경로
+
+`parent.mjs`는 실제 액션과 비슷하게 아래 순서로 동작합니다.
+
+- detached child process로 `server.mjs` spawn
+- stdout/stderr를 `logs/server.log`로 리다이렉트
+- spawn 직후 바로 `wait-on --verbose` 실행
+- 실패 시 추가 진단 수집
+  - `wait-on tcp:localhost:PORT`
+  - `wait-on tcp:127.0.0.1:PORT`
+  - `curl -v localhost`
+  - `curl -v 127.0.0.1`
+  - `ss -ltnp`
+  - `ps -fp <pid>`
 
 ## 시나리오
 
@@ -45,16 +63,14 @@
 
 ```bash
 npm ci
-PORT=41230 node server.mjs > server.log 2>&1 &
-npx wait-on --verbose --timeout 5000 http-get://localhost:41230
-cat server.log
+WAIT_TARGET=http-get://localhost:41230 PORT=41230 node parent.mjs
+ls logs
 ```
 
 ```bash
 npm ci
-PORT=41230 nohup node server.mjs > server.log 2>&1 < /dev/null &
-npx wait-on --verbose --timeout 5000 http-get://127.0.0.1:41230
-cat server.log
+WAIT_TARGET=http-get://127.0.0.1:41230 RANDOM_STARTUP_DELAY_MAX_MS=1500 PORT=41230 node parent.mjs
+ls logs
 ```
 
 ## GitHub Actions 실행
@@ -62,7 +78,7 @@ cat server.log
 1. 새 GitHub 레포에 push
 2. `Actions`에서 `repro-wait-on` 선택
 3. `Run workflow` 실행
-4. 필요하면 `timeout_ms`, `startup_delay_ms` 조정
+4. 필요하면 `timeout_ms`, `startup_delay_ms`, `random_startup_delay_max_ms` 조정
 5. job 로그와 artifact 확인
 
 ## 해석
@@ -78,3 +94,6 @@ cat server.log
 
 - 새 러너 기준으로 `localhost` 쪽만 간헐 실패
   같은 머신 내부 상태가 아니라 GitHub runner 초기 상태, `localhost` 해석, IPv6/IPv4 선택 순서와 더 관련 있을 가능성이 커집니다.
+
+- HTTP wait는 실패하지만 TCP wait는 성공
+  포트는 열렸지만 HTTP readiness 또는 `wait-on http-get` 경로가 문제일 수 있습니다.
