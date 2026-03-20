@@ -6,7 +6,8 @@
 
 - `Fastify` 서버 부트스트랩
 - `localhost` vs `127.0.0.1` 비교
-- `foreground` vs `detached(nohup)` 비교
+- 각 시도를 별도 GitHub-hosted runner에서 실행
+- `detached(nohup)` 방식만 집중 검증
 - `wait-on --verbose` 로그 수집
 - 실패 시 서버 로그, `/etc/hosts`, loopback 정보 출력
 
@@ -37,14 +38,8 @@
 
 - A: host 생략, wait `http-get://localhost:41230`
 - B: host 생략, wait `http-get://127.0.0.1:41230`
-- C: bind `localhost`, wait `http-get://localhost:41230`
-- D: bind `127.0.0.1`, wait `http-get://localhost:41230`
-- E: bind `::1`, wait `http-get://localhost:41230`
 
-각 시나리오마다 아래 두 모드를 둘 다 반복 실행합니다.
-
-- `foreground`
-- `detached` (`nohup` 사용)
+각 시나리오는 `attempt 1..20`으로 실행되며, 각 attempt는 별도 job이므로 매번 새 GitHub-hosted runner에서 실행됩니다.
 
 ## 로컬 확인
 
@@ -67,7 +62,7 @@ cat server.log
 1. 새 GitHub 레포에 push
 2. `Actions`에서 `repro-wait-on` 선택
 3. `Run workflow` 실행
-4. 필요하면 `attempts`, `timeout_ms`, `startup_delay_ms` 조정
+4. 필요하면 `timeout_ms`, `startup_delay_ms` 조정
 5. job 로그와 artifact 확인
 
 ## 해석
@@ -80,3 +75,6 @@ cat server.log
 
 - 둘 다 실패
   단순한 `localhost` 문제가 아니라 부팅 지연, bind 실패, 포트 충돌, 프로세스 시작 방식 문제를 더 의심해야 합니다.
+
+- 새 러너 기준으로 `localhost` 쪽만 간헐 실패
+  같은 머신 내부 상태가 아니라 GitHub runner 초기 상태, `localhost` 해석, IPv6/IPv4 선택 순서와 더 관련 있을 가능성이 커집니다.

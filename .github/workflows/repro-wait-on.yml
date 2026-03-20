@@ -3,10 +3,6 @@ name: repro-wait-on
 on:
   workflow_dispatch:
     inputs:
-      attempts:
-        description: Number of attempts per scenario
-        required: false
-        default: "10"
       timeout_ms:
         description: wait-on timeout in milliseconds
         required: false
@@ -21,6 +17,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
+      max-parallel: 6
       matrix:
         scenario:
           - name: "A-omit-host-wait-localhost"
@@ -29,17 +26,9 @@ jobs:
           - name: "B-omit-host-wait-127"
             bind_host: ""
             wait_target: "http-get://127.0.0.1:41230"
-          - name: "C-bind-localhost-wait-localhost"
-            bind_host: "localhost"
-            wait_target: "http-get://localhost:41230"
-          - name: "D-bind-127-wait-localhost"
-            bind_host: "127.0.0.1"
-            wait_target: "http-get://localhost:41230"
-          - name: "E-bind-ipv6-wait-localhost"
-            bind_host: "::1"
-            wait_target: "http-get://localhost:41230"
+        attempt: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
 
-    name: ${{ matrix.scenario.name }}
+    name: ${{ matrix.scenario.name }} / attempt-${{ matrix.attempt }}
 
     steps:
       - name: Checkout
@@ -69,24 +58,25 @@ jobs:
           echo "=== node dns lookup localhost ==="
           node --input-type=module -e "import dns from 'node:dns/promises'; const result = await dns.lookup('localhost', { all: true, verbatim: true }); console.log(JSON.stringify(result, null, 2));"
 
-      - name: Run repeated attempts
-        id: run
+      - name: Run single detached attempt
         env:
-          ATTEMPTS: ${{ github.event.inputs.attempts || '10' }}
           WAIT_TIMEOUT_MS: ${{ github.event.inputs.timeout_ms || '5000' }}
           STARTUP_DELAY_MS: ${{ github.event.inputs.startup_delay_ms || '0' }}
           BIND_HOST: ${{ matrix.scenario.bind_host }}
           WAIT_TARGET: ${{ matrix.scenario.wait_target }}
+          ATTEMPT: ${{ matrix.attempt }}
           PORT: "41230"
         run: |
           set -euo pipefail
 
           mkdir -p logs
-          : > logs/summary.txt
+          pid_file="logs/server.pid"
+          server_log="logs/server.log"
+          wait_log="logs/wait-on.log"
 
           cleanup() {
-            if [ -f "${1}" ]; then
-              pid="$(cat "${1}")"
+            if [ -f "${pid_file}" ]; then
+              pid="$(cat "${pid_file}")"
               if [ -n "${pid}" ] && kill -0 "${pid}" 2>/dev/null; then
                 kill "${pid}" 2>/dev/null || true
                 sleep 0.5
@@ -95,64 +85,33 @@ jobs:
             fi
           }
 
-          run_mode() {
-            mode="${1}"
-            failures=0
+          trap cleanup EXIT
 
-            for attempt in $(seq 1 "${ATTEMPTS}"); do
-              pid_file="logs/${mode}.pid"
-              server_log="logs/${mode}-server-${attempt}.log"
-              wait_log="logs/${mode}-wait-${attempt}.log"
+          {
+            echo "attempt=${ATTEMPT}"
+            echo "bind_host=${BIND_HOST:-<omitted>}"
+            echo "wait_target=${WAIT_TARGET}"
+            echo "mode=detached"
+          } > logs/summary.txt
 
-              echo "=== mode=${mode} attempt=${attempt}/${ATTEMPTS} bind=${BIND_HOST} wait=${WAIT_TARGET} ===" | tee -a logs/summary.txt
-              cleanup "${pid_file}"
-              rm -f "${pid_file}" "${server_log}" "${wait_log}"
+          if [ -n "${BIND_HOST}" ]; then
+            nohup env BIND_HOST="${BIND_HOST}" PORT="${PORT}" STARTUP_DELAY_MS="${STARTUP_DELAY_MS}" node server.mjs > "${server_log}" 2>&1 < /dev/null &
+          else
+            nohup env PORT="${PORT}" STARTUP_DELAY_MS="${STARTUP_DELAY_MS}" node server.mjs > "${server_log}" 2>&1 < /dev/null &
+          fi
 
-              if [ -n "${BIND_HOST}" ]; then
-                server_env=(env BIND_HOST="${BIND_HOST}" PORT="${PORT}" STARTUP_DELAY_MS="${STARTUP_DELAY_MS}")
-              else
-                server_env=(env PORT="${PORT}" STARTUP_DELAY_MS="${STARTUP_DELAY_MS}")
-              fi
+          echo $! > "${pid_file}"
+          sleep 0.2
 
-              if [ "${mode}" = "detached" ]; then
-                nohup "${server_env[@]}" node server.mjs > "${server_log}" 2>&1 < /dev/null &
-              else
-                "${server_env[@]}" node server.mjs > "${server_log}" 2>&1 &
-              fi
+          set +e
+          npx wait-on --verbose --timeout "${WAIT_TIMEOUT_MS}" "${WAIT_TARGET}" 2>&1 | tee "${wait_log}"
+          status=${PIPESTATUS[0]}
+          set -e
 
-              echo $! > "${pid_file}"
-              sleep 0.2
+          echo "wait_on_status=${status}" >> logs/summary.txt
+          ss -ltnp "( sport = :${PORT} )" > logs/socket-state.txt 2>&1 || true
 
-              set +e
-              npx wait-on --verbose --timeout "${WAIT_TIMEOUT_MS}" "${WAIT_TARGET}" 2>&1 | tee "${wait_log}"
-              status=${PIPESTATUS[0]}
-              set -e
-
-              echo "status=${status}" | tee -a logs/summary.txt
-              if [ "${status}" -ne 0 ]; then
-                failures=$((failures + 1))
-                echo "--- server log (${mode}/${attempt}) ---"
-                cat "${server_log}" || true
-                echo "--- socket state (${mode}/${attempt}) ---"
-                ss -ltnp "( sport = :${PORT} )" || true
-              fi
-
-              cleanup "${pid_file}"
-              echo | tee -a logs/summary.txt
-            done
-
-            echo "${mode}_failures=${failures}" | tee -a logs/summary.txt
-            echo "${mode}_failures=${failures}" >> "${GITHUB_OUTPUT}"
-            eval "${mode}_failures=${failures}"
-          }
-
-          run_mode foreground
-          run_mode detached
-
-          total_failures=$((foreground_failures + detached_failures))
-          echo "total_failures=${total_failures}" | tee -a logs/summary.txt
-
-          if [ "${total_failures}" -gt 0 ]; then
+          if [ "${status}" -ne 0 ]; then
             exit 1
           fi
 
@@ -164,15 +123,15 @@ jobs:
           echo "=== summary ==="
           cat logs/summary.txt || true
           echo "=== log files ==="
-          for file in logs/*.log; do
+          for file in logs/*; do
             [ -e "${file}" ] || continue
             echo "--- ${file} ---"
-            cat "${file}"
+            cat "${file}" || true
           done
 
       - name: Upload logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.scenario.name }}-logs
+          name: ${{ matrix.scenario.name }}-attempt-${{ matrix.attempt }}
           path: logs/
